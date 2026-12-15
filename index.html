@@ -34,6 +34,7 @@
     #   2. Adicione uma linha aqui. O 0 (Sair) ja e automatico
     $Menu = @(
         @{ Tecla = '1'; Texto = 'Instalar programas'; Acao = { Instalar-Programas } }
+        @{ Tecla = '2'; Texto = 'Ativações'; Acao = { Abrir-Link 'https://get.activated.win | iex' } }
         # @{ Tecla = '2'; Texto = 'Minha nova opcao'; Acao = { Minha-Funcao } }
     )
     # --------------------------
@@ -66,7 +67,10 @@
     }
 
     # ================= FUNCOES DO MENU =================
-
+    function Abrir-Link($Link) {
+        Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -NoExit -Command `"irm '$Link' | iex`""
+    }
+    
     function Instalar-Programas {
         # Localiza o winget (inclusive quando roda como SYSTEM, ex.: via RMM)
         $Winget = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
