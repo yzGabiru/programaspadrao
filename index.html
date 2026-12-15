@@ -1,0 +1,134 @@
+# ============================================================
+#  Instalador automatico de programas (winget)
+#  Uso: irm "https://programaspadrao.mitrix.com.br" | iex
+#  Obs: manter este arquivo sem acentos (evita erro no PS 5.1)
+# ============================================================
+
+& {
+    # ---------- EDITE AQUI ----------
+    # URL onde este script esta hospedado (usada para reabrir como admin)
+    $Url = 'https://programaspadrao.mitrix.com.br'
+
+    # IDs do winget. Para achar um ID: winget search nome
+    $Programas = @(
+        'AnyDesk.AnyDesk'
+        'Google.Chrome'
+        'Foxit.FoxitReader'
+        'EclipseAdoptium.Temurin.8.JRE'   # Java 8 gratuito. Java da Oracle: Oracle.JavaRuntimeEnvironment
+        'Mozilla.Thunderbird.pt-BR'
+        'VideoLAN.VLC'
+        'RARLab.WinRAR'
+        'Microsoft.Office'                # por ultimo, pois e o mais demorado
+    )
+
+    # Edicao do Office (a licenca e ativada com o login do usuario):
+    #   O365BusinessRetail = Apps for Business, Business Standard, Business Premium
+    #   O365ProPlusRetail  = Apps for Enterprise, E3, E5
+    $OfficeEdicao = 'O365BusinessRetail'
+    $OfficeIdioma = 'pt-br'
+    # --------------------------------
+
+    $Log = Join-Path $env:ProgramData 'instalador-programas.log'
+
+    function Registrar($Texto, $Cor = 'Gray') {
+        Write-Host $Texto -ForegroundColor $Cor
+        "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $Texto" |
+            Out-File -FilePath $Log -Append -Encoding utf8
+    }
+
+    # Reabre como administrador, se preciso
+    $Identidade = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $Admin = ([Security.Principal.WindowsPrincipal]$Identidade).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)
+
+    if (-not $Admin) {
+        if ($PSCommandPath) {
+            $Acao = "-File `"$PSCommandPath`""
+        } elseif ($Url -match 'SEU-USUARIO') {
+            Write-Host 'Ajuste a variavel $Url no script ou abra o PowerShell como administrador.' -ForegroundColor Red
+            return
+        } else {
+            $Acao = "-Command `"irm '$Url' | iex`""
+        }
+        Write-Host 'Abrindo como administrador...' -ForegroundColor Yellow
+        Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -NoExit $Acao"
+        return
+    }
+
+    # Localiza o winget (inclusive quando roda como SYSTEM, ex.: via RMM)
+    $Winget = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
+    if (-not $Winget) {
+        $Winget = Get-ChildItem "$env:ProgramFiles\WindowsApps\Microsoft.DesktopAppInstaller_*_x64__8wekyb3d8bbwe\winget.exe" -ErrorAction SilentlyContinue |
+            Sort-Object { $_.VersionInfo.FileVersionRaw } -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+    }
+    if (-not $Winget) {
+        Registrar 'winget nao encontrado. Instale/atualize o "Instalador de Aplicativo" pela Microsoft Store.' 'Red'
+        return
+    }
+
+    $Resultado = @()
+    $Total = $Programas.Count
+    $Atual = 0
+    Registrar "Iniciando em $env:COMPUTERNAME - $Total programas" 'Cyan'
+
+    foreach ($Id in $Programas) {
+        $Atual++
+        Registrar "[$Atual/$Total] $Id" 'Cyan'
+
+        $Extras = @()
+        $Pular = $false
+        if ($Id -eq 'Microsoft.Office') {
+            # Nao mexe em Office que ja exista (ex.: versao de fabrica ou de outra licenca)
+            $C2R = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration' -ErrorAction SilentlyContinue
+            if ($C2R.ProductReleaseIds) {
+                Registrar "    Office existente: $($C2R.ProductReleaseIds)"
+                $Pular = $true
+            } else {
+                $Xml = Join-Path $env:ProgramData 'instalador-office.xml'
+                @"
+<Configuration>
+  <Add OfficeClientEdition="64" Channel="Current">
+    <Product ID="$OfficeEdicao">
+      <Language ID="$OfficeIdioma" />
+    </Product>
+  </Add>
+  <Updates Enabled="TRUE" />
+  <Display Level="None" AcceptEULA="TRUE" />
+</Configuration>
+"@ | Out-File -FilePath $Xml -Encoding utf8
+                $Extras = @('--override', "/configure $Xml")
+                Registrar '    Baixando e instalando o Office, pode demorar bastante...'
+            }
+        }
+
+        if ($Pular) {
+            $Codigo = -1978335135
+        } else {
+            & $Winget install --id $Id --exact --source winget --silent --no-upgrade `
+                --accept-package-agreements --accept-source-agreements --disable-interactivity @Extras | Out-Host
+            $Codigo = $LASTEXITCODE
+        }
+
+        $Status = switch ($Codigo) {
+            0           { 'Instalado' }
+            -1978335135 { 'Ja instalado' }
+            -1978335189 { 'Ja instalado' }
+            -1978334963 { 'Ja instalado' }
+            -1978334967 { 'Instalado (reiniciar)' }
+            -1978335215 { 'FALHOU (versao nova ainda sem hash no winget, tente mais tarde)' }
+            default     { "FALHOU (codigo $Codigo)" }
+        }
+        $Cor = if ($Status -like 'FALHOU*') { 'Red' } else { 'Green' }
+        Registrar "    $Status" $Cor
+        $Resultado += [pscustomobject]@{ Programa = $Id; Status = $Status }
+    }
+
+    Write-Host "`n===== RESUMO =====" -ForegroundColor Cyan
+    foreach ($R in $Resultado) {
+        $Cor = if ($R.Status -like 'FALHOU*') { 'Red' } else { 'Green' }
+        Write-Host ('{0,-40} {1}' -f $R.Programa, $R.Status) -ForegroundColor $Cor
+    }
+    $Falhas = @($Resultado | Where-Object { $_.Status -like 'FALHOU*' }).Count
+    Registrar "Concluido. Falhas: $Falhas. Log: $Log" $(if ($Falhas) { 'Yellow' } else { 'Green' })
+}
