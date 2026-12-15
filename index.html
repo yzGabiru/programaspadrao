@@ -1,5 +1,5 @@
 # ============================================================
-#  Instalador automatico de programas (winget)
+#  Painel MITRIX
 #  Uso: irm "https://programaspadrao.mitrix.com.br" | iex
 #  Obs: manter este arquivo sem acentos (evita erro no PS 5.1)
 # ============================================================
@@ -28,6 +28,16 @@
     $OfficeIdioma = 'pt-br'
     # --------------------------------
 
+    # ---------- MENU ----------
+    # Para criar uma opcao nova:
+    #   1. Crie a funcao dela junto das outras, na secao FUNCOES DO MENU
+    #   2. Adicione uma linha aqui. O 0 (Sair) ja e automatico
+    $Menu = @(
+        @{ Tecla = '1'; Texto = 'Instalar programas'; Acao = { Instalar-Programas } }
+        # @{ Tecla = '2'; Texto = 'Minha nova opcao'; Acao = { Minha-Funcao } }
+    )
+    # --------------------------
+
     $Log = Join-Path $env:ProgramData 'instalador-programas.log'
 
     function Registrar($Texto, $Cor = 'Gray') {
@@ -55,38 +65,41 @@
         return
     }
 
-    # Localiza o winget (inclusive quando roda como SYSTEM, ex.: via RMM)
-    $Winget = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
-    if (-not $Winget) {
-        $Winget = Get-ChildItem "$env:ProgramFiles\WindowsApps\Microsoft.DesktopAppInstaller_*_x64__8wekyb3d8bbwe\winget.exe" -ErrorAction SilentlyContinue |
-            Sort-Object { $_.VersionInfo.FileVersionRaw } -Descending |
-            Select-Object -First 1 -ExpandProperty FullName
-    }
-    if (-not $Winget) {
-        Registrar 'winget nao encontrado. Instale/atualize o "Instalador de Aplicativo" pela Microsoft Store.' 'Red'
-        return
-    }
+    # ================= FUNCOES DO MENU =================
 
-    $Resultado = @()
-    $Total = $Programas.Count
-    $Atual = 0
-    Registrar "Iniciando em $env:COMPUTERNAME - $Total programas" 'Cyan'
+    function Instalar-Programas {
+        # Localiza o winget (inclusive quando roda como SYSTEM, ex.: via RMM)
+        $Winget = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
+        if (-not $Winget) {
+            $Winget = Get-ChildItem "$env:ProgramFiles\WindowsApps\Microsoft.DesktopAppInstaller_*_x64__8wekyb3d8bbwe\winget.exe" -ErrorAction SilentlyContinue |
+                Sort-Object { $_.VersionInfo.FileVersionRaw } -Descending |
+                Select-Object -First 1 -ExpandProperty FullName
+        }
+        if (-not $Winget) {
+            Registrar 'winget nao encontrado. Instale/atualize o "Instalador de Aplicativo" pela Microsoft Store.' 'Red'
+            return
+        }
 
-    foreach ($Id in $Programas) {
-        $Atual++
-        Registrar "[$Atual/$Total] $Id" 'Cyan'
+        $Resultado = @()
+        $Total = $Programas.Count
+        $Atual = 0
+        Registrar "Iniciando em $env:COMPUTERNAME - $Total programas" 'Cyan'
 
-        $Extras = @()
-        $Pular = $false
-        if ($Id -eq 'Microsoft.Office') {
-            # Nao mexe em Office que ja exista (ex.: versao de fabrica ou de outra licenca)
-            $C2R = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration' -ErrorAction SilentlyContinue
-            if ($C2R.ProductReleaseIds) {
-                Registrar "    Office existente: $($C2R.ProductReleaseIds)"
-                $Pular = $true
-            } else {
-                $Xml = Join-Path $env:ProgramData 'instalador-office.xml'
-                @"
+        foreach ($Id in $Programas) {
+            $Atual++
+            Registrar "[$Atual/$Total] $Id" 'Cyan'
+
+            $Extras = ''
+            $Pular = $false
+            if ($Id -eq 'Microsoft.Office') {
+                # Nao mexe em Office que ja exista (ex.: versao de fabrica ou de outra licenca)
+                $C2R = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration' -ErrorAction SilentlyContinue
+                if ($C2R.ProductReleaseIds) {
+                    Registrar "    Office existente: $($C2R.ProductReleaseIds)"
+                    $Pular = $true
+                } else {
+                    $Xml = Join-Path $env:ProgramData 'instalador-office.xml'
+                    @"
 <Configuration>
   <Add OfficeClientEdition="64" Channel="Current">
     <Product ID="$OfficeEdicao">
@@ -97,38 +110,179 @@
   <Display Level="None" AcceptEULA="TRUE" />
 </Configuration>
 "@ | Out-File -FilePath $Xml -Encoding utf8
-                $Extras = @('--override', "/configure $Xml")
-                Registrar '    Baixando e instalando o Office, pode demorar bastante...'
+                    $Extras = "--override `"/configure $Xml`""
+                    Registrar '    Baixando e instalando o Office, pode demorar bastante...'
+                }
             }
+
+            if ($Pular) {
+                $Codigo = -1978335135
+            } else {
+                # Start-Process deixa o winget usar o console direto (barra de progresso normal).
+                # Nao usar -Wait: ele esperaria tambem programas que abrem apos instalar (ex.: AnyDesk)
+                $Argumentos = "install --id $Id --exact --source winget --silent --no-upgrade " +
+                    "--accept-package-agreements --accept-source-agreements --disable-interactivity $Extras"
+                $Proc = Start-Process -FilePath $Winget -ArgumentList $Argumentos -NoNewWindow -PassThru
+                $null = $Proc.Handle   # necessario para ler o ExitCode no PS 5.1
+                $Proc.WaitForExit()
+                $Codigo = $Proc.ExitCode
+
+                # O winget pode sair com erro enquanto o instalador do Office ainda trabalha:
+                # espera ele terminar (ate 60 min) e confere se o Word existe
+                if ($Id -eq 'Microsoft.Office' -and $Codigo -ne 0) {
+                    $Limite = (Get-Date).AddMinutes(60)
+                    while ((Get-Date) -lt $Limite -and
+                        (Get-Process setup -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*Microsoft.Office*' })) {
+                        Start-Sleep -Seconds 5
+                    }
+                    if (Test-Path "$env:ProgramFiles\Microsoft Office\root\Office16\WINWORD.EXE") { $Codigo = 0 }
+                }
+            }
+
+            $Status = switch ($Codigo) {
+                0           { 'Instalado' }
+                -1978335135 { 'Ja instalado' }
+                -1978335189 { 'Ja instalado' }
+                -1978334963 { 'Ja instalado' }
+                -1978334967 { 'Instalado (reiniciar)' }
+                -1978335215 { 'FALHOU (versao nova ainda sem hash no winget, tente mais tarde)' }
+                default     { "FALHOU (codigo $Codigo)" }
+            }
+            $Cor = if ($Status -like 'FALHOU*') { 'Red' } else { 'Green' }
+            Registrar "    $Status" $Cor
+            $Resultado += [pscustomobject]@{ Programa = $Id; Status = $Status }
         }
 
-        if ($Pular) {
-            $Codigo = -1978335135
-        } else {
-            & $Winget install --id $Id --exact --source winget --silent --no-upgrade `
-                --accept-package-agreements --accept-source-agreements --disable-interactivity @Extras | Out-Host
-            $Codigo = $LASTEXITCODE
+        Write-Host "`n===== RESUMO =====" -ForegroundColor Cyan
+        foreach ($R in $Resultado) {
+            $Cor = if ($R.Status -like 'FALHOU*') { 'Red' } else { 'Green' }
+            Write-Host ('{0,-40} {1}' -f $R.Programa, $R.Status) -ForegroundColor $Cor
         }
-
-        $Status = switch ($Codigo) {
-            0           { 'Instalado' }
-            -1978335135 { 'Ja instalado' }
-            -1978335189 { 'Ja instalado' }
-            -1978334963 { 'Ja instalado' }
-            -1978334967 { 'Instalado (reiniciar)' }
-            -1978335215 { 'FALHOU (versao nova ainda sem hash no winget, tente mais tarde)' }
-            default     { "FALHOU (codigo $Codigo)" }
-        }
-        $Cor = if ($Status -like 'FALHOU*') { 'Red' } else { 'Green' }
-        Registrar "    $Status" $Cor
-        $Resultado += [pscustomobject]@{ Programa = $Id; Status = $Status }
+        $Falhas = @($Resultado | Where-Object { $_.Status -like 'FALHOU*' }).Count
+        Registrar "Concluido. Falhas: $Falhas. Log: $Log" $(if ($Falhas) { 'Yellow' } else { 'Green' })
     }
 
-    Write-Host "`n===== RESUMO =====" -ForegroundColor Cyan
-    foreach ($R in $Resultado) {
-        $Cor = if ($R.Status -like 'FALHOU*') { 'Red' } else { 'Green' }
-        Write-Host ('{0,-40} {1}' -f $R.Programa, $R.Status) -ForegroundColor $Cor
+    # ===================== TELA =====================
+
+    function Mostrar-Logo {
+        # Cada linha do desenho usa 3 textos: caracteres, cor da letra e cor do fundo
+        $Arte = @(
+            '#^^^^^^^^^_^__ _^^_^__    ___________ _^^^^^^^^^^^^^^__^__ #^^^^^^^^^^__^__    _____________________  ______   '
+            'WWWWWWWWWWWECEEWWWWECEEEEEWWWWWWWWCCEEWWWWWWWWWWWWWWWWWECEEWWWWWWWWWWWWWECEEEEEWWWWWWWWCCEWWWWWWWWCEEEWWWWCEEEE'
+            '.CCCCCCCCCCC....CCCC...................C.............CCC....CCCCCCCCCCCCC......................................'
+            '##       _ ^_##  _ ^_#^_  ##^^^^^###### _^^=-  -=_     ##^_##      = __ ^_#^_  ##^^^^^######^^^^^###_^#^^^^_## '
+            'WCCCCCCCCAAWWCWWWAAWWCEEEEWCCCCCCWCCEWCCAAAAAAAAAAAAAAAWCEEWCCCCCCCAAAAAWWCEEEEWCCCCCCWCCEWCCCCCCWCEWWCCCCWWCEE'
+            '............C.......C.C..................................C...............C.C.........................C.....C...'
+            '##.....   ^_ ^    ^_ ##^_ ## _=  ######-          ^=-  # ##^__         ^_ ##^_ ## _=  ####][[ _=-##### _=- ####'
+            'WCVVVVVVVVAAAWWWWWAAAWCEEEWCCAAAAWCCEWCAAAAAAAAAAAAAAAAWWCEWWCCCCCCCCCCAAAWCEEEWCCAAAAWCCEWWCCAAAWCEWCCAAAAWCCE'
+            '.......................C................................C...C...............C..............C...................'
+            '##]::. ___. [  ___  [][#][# ]    ####^__^^#[[ .. _^^__^#_^  ][[   #^__   [][#][# ]    ####][[]   ###][[    ####'
+            'WCVVVVVWWCVVAAAWWCCCAWWCEEWWAAAAAWCCEWWWWWWWCCVVVWWWWWWCEEEEWWCCCCWWWCCCCAWWCEEWWAAAAAWCCEWWCAAAAWCEWWCCCCCWCCE'
+            '......................C.C..C..........CC...C......CCC.C.C....C.....C.......C.C..C..........C.........C.........'
+            '##]%%[####]::%####...[######  __ ####     ## ::: ####        ##   #__^   _#### ##  __ #### ^__   ##^## .:%]####'
+            'WCVVVVWCEWVVVVWCEWVVVVWCCEWCCCVVVWCCEEEEEEWCCVVVVWCCEEEEEEEEEWCCCCWWWWWWWWWCCEEWCCCVVVWCCEEWWCCCCWCEWCCVVVWWCCE'
+            '...................................................................C........................C......C...........'
+            '##]%%[####%%%[####:::[###### %%: ####     ##]%%%%####        ##:::.... _#^#_   ## %%: ####   ##]_^^^^ _:%[#### '
+            'WCVVVVWCEWVVVVWCEWVVVVWCCEWCCVVVCWCCEEEEEEWCVVVVVWCCEEEEEEEEEWCVVVVVVVVWWWCECCCWCCVVVCWCCEEEEWCVVCWWWWVVVVWCCEE'
+            '..............................VV.........................................C.C.......VV..........................'
+            '##].:[####]##[####%%%[# #### :.# ####     ##]%##[####       ][[%%[#^_:% ^##^_  ## :.# #### _^ _##^^^^#::[####  '
+            'WCVVVVWCEWVVVVWCEWVVVVWWCEWCCVVVVWCCEEEEEEWCVVVVVWCCEEEEEEEEWWCVVVWWWVVVWWCEEEEWCCVVVVWCCEEWWCVVVVVVVVVVVWCCEEE'
+            '...VV..................C.....VV..............V...............C.....T....T..C......VV........C..........V.......'
+            '##].:[####]%:[####]%:[###### ##: ####     ##]%:%[####       ][[.%[####:#_ ##][ ## ##: ####][[:#: _^^_ %##[#### '
+            'WCVVVVWCEWVVVVWCEWVVVVWCCEWCCVVVVWCCEEEEEEWCVVVVVWCCEEEEEEEEWWCVVVWCEWVVVVWCEEEWCCVVVVWCCEWWCVVVVWWWWCVVVVWCCEE'
+            'V..VV.......V.......V.........................VV.............C.VV...........C..............C.....VCCC..........'
+            '##]:%[####]%:[####]%:[###### ... ####     ##].:%[####       ##]%:[####]:.[#### ## ... ####][[%%%[#####]%%%]####'
+            'WCVVVVWCEWVVVVWCEWVVVVWCCEWCCVVVVWCCEEEEEEWCVVVVVWCCEEEEEEEEWCVVVVWCEWVVVVWCCEEWCCVVVVWCCEWWCVVVVWCEWCVVVVWWCCE'
+            'V..VV......VV......VV........................VV................VV......VV..................C...................'
+            '##]:%[####].#[####].#[#####  ... ####     ##]..:[#  #      _^^%.#[####]%^_^ _^ #  ... #####  ::: ####  :::[####'
+            'WCVVVVWCEWVVVVWCEWVVVVWCCEWWCVVVVWCCEEEEEEWCVVVVVWWWEEEEEEEWWCVVVVWCEWVVVWWWEEEWWCVVVVWCCEWWCVVVVWCEWWCVVVVWCCE'
+            'V..VV......V.......V.......C.................VVV..CC........C..V..........CCC...C..........C.........C.........'
+            '#_____####____####____#####______####     #______####      #_______###_^^_^^   #______#####______####______####'
+            'WWWWWWWCEWWWWWWCEWWWWWWCCEWWWWWWWWCCEEEEEEWWWWWWWWCCEEEEEEEWWWWWWWWWCWWWWECEEEEWWWWWWWWCCEWWWWWWWWCEWWWWWWWWCCE'
+            'VCVVVV....VVV.....VVV......C...............C................C..........CCC......C..........C.........C.........'
+        )
+        $Simples = @(
+            '  ##     ## #### ######## ########  #### ##     ##'
+            '  ###   ###  ##     ##    ##     ##  ##   ##   ##'
+            '  #### ####  ##     ##    ##     ##  ##    ## ##'
+            '  ## ### ##  ##     ##    ########   ##     ###'
+            '  ##     ##  ##     ##    ##   ##    ##    ## ##'
+            '  ##     ##  ##     ##    ##    ##   ##   ##   ##'
+            '  ##     ## ####    ##    ##     ## #### ##     ##'
+        )
+        # Simbolos viram blocos so na hora de exibir (o arquivo continua sem caracteres especiais)
+        $Blocos = @{ '#' = 0x2588; '^' = 0x2580; '_' = 0x2584; '[' = 0x258C; ']' = 0x2590
+                     '.' = 0x2591; ':' = 0x2592; '%' = 0x2593; '=' = 0x25A0; '-' = 0x00B7; ' ' = 0x20 }
+        $Cores = @{ 'W' = 'White'; 'C' = 'Gray'; 'E' = 'DarkGray'; 'A' = 'Yellow'; 'V' = 'DarkGreen'; 'T' = 'DarkCyan' }
+
+        Write-Host ''
+        # Janela estreita quebraria o desenho: mostra a versao simples
+        $Janela = try { $Host.UI.RawUI.WindowSize.Width } catch { 0 }
+        if ($Janela -le $Arte[0].Length) {
+            foreach ($Linha in $Simples) { Write-Host $Linha.Replace('#', [string][char]0x2588) -ForegroundColor Green }
+            return
+        }
+
+        for ($L = 0; $L -lt $Arte.Count; $L += 3) {
+            $Texto = $Arte[$L]; $Letra = $Arte[$L + 1]; $Fundo = $Arte[$L + 2]
+            $I = 0
+            while ($I -lt $Texto.Length) {
+                # Junta os caracteres seguidos que tem as mesmas cores
+                $F = $I; $Trecho = ''
+                while ($F -lt $Texto.Length -and $Letra[$F] -ceq $Letra[$I] -and $Fundo[$F] -ceq $Fundo[$I]) {
+                    $Trecho += [char]$Blocos[[string]$Texto[$F]]
+                    $F++
+                }
+                $P = @{ Object = $Trecho; NoNewline = $true; ForegroundColor = $Cores[[string]$Letra[$I]] }
+                if ($Fundo[$I] -ne '.') { $P.BackgroundColor = $Cores[[string]$Fundo[$I]] }
+                Write-Host @P
+                $I = $F
+            }
+            Write-Host ''
+        }
     }
-    $Falhas = @($Resultado | Where-Object { $_.Status -like 'FALHOU*' }).Count
-    Registrar "Concluido. Falhas: $Falhas. Log: $Log" $(if ($Falhas) { 'Yellow' } else { 'Green' })
+
+    function Mostrar-Tela {
+        Clear-Host
+        Mostrar-Logo
+        Write-Host ''
+        Write-Host "  Computador: $env:COMPUTERNAME" -ForegroundColor DarkGray
+        Write-Host ('  ' + ('_' * 58)) -ForegroundColor DarkGray
+        Write-Host ''
+        foreach ($Opcao in $Menu) {
+            Write-Host "    [$($Opcao.Tecla)] " -ForegroundColor Yellow -NoNewline
+            Write-Host $Opcao.Texto
+        }
+        Write-Host ''
+        Write-Host '    [0] ' -ForegroundColor Yellow -NoNewline
+        Write-Host 'Sair'
+        Write-Host ('  ' + ('_' * 58)) -ForegroundColor DarkGray
+        Write-Host ''
+    }
+
+    # Modo automatico, sem menu (ex.: RMM): $env:MITRIX_OPCAO = '1' antes de rodar
+    if ($env:MITRIX_OPCAO) {
+        $Opcao = $Menu | Where-Object { $_.Tecla -eq $env:MITRIX_OPCAO }
+        if ($Opcao) { & $Opcao.Acao } else { Write-Host "Opcao invalida: $env:MITRIX_OPCAO" -ForegroundColor Red }
+        return
+    }
+
+    while ($true) {
+        Mostrar-Tela
+        $Escolha = "$(Read-Host '  Digite a opcao')".Trim()
+        if ($Escolha -eq '0') { Clear-Host; return }
+
+        $Opcao = $Menu | Where-Object { $_.Tecla -eq $Escolha }
+        if (-not $Opcao) {
+            Write-Host '  Opcao invalida.' -ForegroundColor Red
+            Start-Sleep -Seconds 1
+            continue
+        }
+
+        Clear-Host
+        try { & $Opcao.Acao }
+        catch { Write-Host "Erro: $($_.Exception.Message)" -ForegroundColor Red }
+        Write-Host ''
+        $null = Read-Host 'Pressione Enter para voltar ao menu'
+    }
 }
