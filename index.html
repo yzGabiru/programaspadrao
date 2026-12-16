@@ -6,19 +6,20 @@
 
 & {
     # ---------- EDITE AQUI ----------
-    # URL onde este script esta hospedado (usada para reabrir como admin
+    # URL onde este script esta hospedado (usada para reabrir como admin)
     $Url = 'https://raw.githubusercontent.com/yzGabiru/programaspadrao/main/index.html'
 
-    # IDs do winget. Para achar um ID: winget search nome
+    # Programas do submenu, na ordem em que aparecem. A numeracao e automatica.
+    # Para achar um ID: winget search nome
     $Programas = @(
-        'AnyDesk.AnyDesk'
-        'Google.Chrome'
-        'Foxit.FoxitReader'
-        'EclipseAdoptium.Temurin.8.JRE'   # Java 8 gratuito. Java da Oracle: Oracle.JavaRuntimeEnvironment
-        'Mozilla.Thunderbird.pt-BR'
-        'VideoLAN.VLC'
-        'RARLab.WinRAR'
-        'Microsoft.Office'                # por ultimo, pois e o mais demorado
+        @{ Nome = 'AnyDesk';            Id = 'AnyDesk.AnyDesk' }
+        @{ Nome = 'Google Chrome';      Id = 'Google.Chrome' }
+        @{ Nome = 'Foxit Reader';       Id = 'Foxit.FoxitReader' }
+        @{ Nome = 'Java 8 (Temurin)';   Id = 'EclipseAdoptium.Temurin.8.JRE' }   # Java da Oracle: Oracle.JavaRuntimeEnvironment
+        @{ Nome = 'Thunderbird';        Id = 'Mozilla.Thunderbird.pt-BR' }
+        @{ Nome = 'VLC';                Id = 'VideoLAN.VLC' }
+        @{ Nome = 'WinRAR';             Id = 'RARLab.WinRAR' }
+        @{ Nome = 'Office 365';         Id = 'Microsoft.Office' }                # por ultimo, pois e o mais demorado
     )
 
     # Edicao do Office (a licenca e ativada com o login do usuario):
@@ -33,7 +34,7 @@
     #   1. Crie a funcao dela junto das outras, na secao FUNCOES DO MENU
     #   2. Adicione uma linha aqui. O 0 (Sair) ja e automatico
     $Menu = @(
-        @{ Tecla = '1'; Texto = 'Instalar programas'; Acao = { Instalar-Programas } }
+        @{ Tecla = '1'; Texto = 'Instalar programas'; Acao = { Menu-Programas }; Submenu = $true }
         @{ Tecla = '2'; Texto = 'Ativações'; Acao = { Abrir-Link 'https://get.activated.win' } }
         # @{ Tecla = '2'; Texto = 'Minha nova opcao'; Acao = { Minha-Funcao } }
     )
@@ -70,8 +71,8 @@
     function Abrir-Link($Link) {
         Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -NoExit -Command `"irm '$Link' | iex`""
     }
-    
-    function Instalar-Programas {
+
+    function Instalar-Programas($Lista) {
         # Localiza o winget (inclusive quando roda como SYSTEM, ex.: via RMM)
         $Winget = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
         if (-not $Winget) {
@@ -85,13 +86,14 @@
         }
 
         $Resultado = @()
-        $Total = $Programas.Count
+        $Total = @($Lista).Count
         $Atual = 0
-        Registrar "Iniciando em $env:COMPUTERNAME - $Total programas" 'Cyan'
+        Registrar "Iniciando em $env:COMPUTERNAME - $Total programa(s)" 'Cyan'
 
-        foreach ($Id in $Programas) {
+        foreach ($Programa in $Lista) {
+            $Id = $Programa.Id
             $Atual++
-            Registrar "[$Atual/$Total] $Id" 'Cyan'
+            Registrar "[$Atual/$Total] $($Programa.Nome)" 'Cyan'
 
             $Extras = ''
             $Pular = $false
@@ -154,16 +156,54 @@
             }
             $Cor = if ($Status -like 'FALHOU*') { 'Red' } else { 'Green' }
             Registrar "    $Status" $Cor
-            $Resultado += [pscustomobject]@{ Programa = $Id; Status = $Status }
+            $Resultado += [pscustomobject]@{ Programa = $Programa.Nome; Status = $Status }
         }
 
         Write-Host "`n===== RESUMO =====" -ForegroundColor Cyan
         foreach ($R in $Resultado) {
             $Cor = if ($R.Status -like 'FALHOU*') { 'Red' } else { 'Green' }
-            Write-Host ('{0,-40} {1}' -f $R.Programa, $R.Status) -ForegroundColor $Cor
+            Write-Host ('{0,-25} {1}' -f $R.Programa, $R.Status) -ForegroundColor $Cor
         }
         $Falhas = @($Resultado | Where-Object { $_.Status -like 'FALHOU*' }).Count
         Registrar "Concluido. Falhas: $Falhas. Log: $Log" $(if ($Falhas) { 'Yellow' } else { 'Green' })
+    }
+
+    function Menu-Programas {
+        # Modo automatico (RMM): instala todos, sem perguntar
+        if ($env:MITRIX_OPCAO) { Instalar-Programas $Programas; return }
+
+        while ($true) {
+            Mostrar-Cabecalho 'INSTALAR PROGRAMAS'
+            for ($N = 1; $N -le $Programas.Count; $N++) { Mostrar-Opcao $N $Programas[$N - 1].Nome }
+            Write-Host ''
+            Mostrar-Opcao 'T' 'Instalar todos'
+            Mostrar-Opcao '0' 'Voltar'
+            Mostrar-Linha
+            Write-Host '  Para instalar mais de um, separe por virgula. Ex.: 1,3,6' -ForegroundColor DarkGray
+            Write-Host ''
+
+            $Escolha = "$(Read-Host '  Digite a opcao')".Trim()
+            if ($Escolha -eq '0') { return }
+
+            if ($Escolha -eq 'T') {
+                $Lista = $Programas
+            } else {
+                $Numeros = @($Escolha -split '[,;\s]+' | Where-Object { $_ } | Select-Object -Unique)
+                $Validos = @($Numeros | Where-Object { $_ -match '^\d{1,3}$' -and [int]$_ -ge 1 -and [int]$_ -le $Programas.Count })
+                if ($Numeros.Count -eq 0 -or $Validos.Count -ne $Numeros.Count) {
+                    Write-Host '  Opcao invalida.' -ForegroundColor Red
+                    Start-Sleep -Seconds 1
+                    continue
+                }
+                $Lista = @($Validos | ForEach-Object { $Programas[[int]$_ - 1] })
+            }
+
+            Clear-Host
+            try { Instalar-Programas $Lista }
+            catch { Write-Host "Erro: $($_.Exception.Message)" -ForegroundColor Red }
+            Write-Host ''
+            $null = Read-Host 'Pressione Enter para voltar aos programas'
+        }
     }
 
     # ===================== TELA =====================
@@ -246,22 +286,36 @@
         }
     }
 
-    function Mostrar-Tela {
+    function Mostrar-Linha {
+        Write-Host ('  ' + ('_' * 58)) -ForegroundColor DarkGray
+        Write-Host ''
+    }
+
+    function Mostrar-Opcao($Tecla, $Texto) {
+        Write-Host "    [$Tecla] " -ForegroundColor Yellow -NoNewline
+        Write-Host $Texto
+    }
+
+    function Mostrar-Cabecalho($Titulo) {
+        # A janela de administrador costuma abrir azul: deixa o fundo preto
+        try {
+            $Host.UI.RawUI.BackgroundColor = 'Black'
+            $Host.UI.RawUI.ForegroundColor = 'Gray'
+        } catch { }
         Clear-Host
         Mostrar-Logo
         Write-Host ''
         Write-Host "  Computador: $env:COMPUTERNAME" -ForegroundColor DarkGray
-        Write-Host ('  ' + ('_' * 58)) -ForegroundColor DarkGray
+        if ($Titulo) { Write-Host "  $Titulo" -ForegroundColor Cyan }
+        Mostrar-Linha
+    }
+
+    function Mostrar-Tela {
+        Mostrar-Cabecalho
+        foreach ($Opcao in $Menu) { Mostrar-Opcao $Opcao.Tecla $Opcao.Texto }
         Write-Host ''
-        foreach ($Opcao in $Menu) {
-            Write-Host "    [$($Opcao.Tecla)] " -ForegroundColor Yellow -NoNewline
-            Write-Host $Opcao.Texto
-        }
-        Write-Host ''
-        Write-Host '    [0] ' -ForegroundColor Yellow -NoNewline
-        Write-Host 'Sair'
-        Write-Host ('  ' + ('_' * 58)) -ForegroundColor DarkGray
-        Write-Host ''
+        Mostrar-Opcao '0' 'Sair'
+        Mostrar-Linha
     }
 
     # Modo automatico, sem menu (ex.: RMM): $env:MITRIX_OPCAO = '1' antes de rodar
@@ -282,6 +336,9 @@
             Start-Sleep -Seconds 1
             continue
         }
+
+        # Submenu cuida da propria tela e volta direto para o menu
+        if ($Opcao.Submenu) { & $Opcao.Acao; continue }
 
         Clear-Host
         try { & $Opcao.Acao }
